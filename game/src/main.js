@@ -1,20 +1,29 @@
-// Sunny Acres — boot and the one loop: input is read every frame, the renderer paints
-// what is there, and the game moves between title, play, paused and season screens.
+// Sunny Acres — boot and the one loop: input is read every frame, the renderer
+// paints what is there, and the game moves between title, play, paused, season
+// and game-over screens. R restarts instantly from anywhere.
 //
-// ?seed=N fixes the weather and weeds. ?shot=start|play|harvest|season (with &seed=N)
-// stages that scene instead of running the loop, paints it twice and sets
-// window.__shotReady for a screenshot.
+// ?seed=N fixes the weather, pests and market demand. ?shot=start|play|harvest|over
+// (with &seed=N) stages that scene instead of running the loop, paints it twice
+// and sets window.__shotReady for a screenshot.
 
-import { BEST_KEY, CROPS, CROP_BY_ID, STEP } from './config.js';
+import { BEST_KEY, CROPS, CROP_BY_ID, STEP, GARDEN } from './config.js';
 import { createRandom } from './random.js';
 import {
-  createWorld, resetWorld, plant, water, harvest, clearPlot, buySeed, sellBasket,
-  endDay, plotRect, isMature, seasonOf,
-  EVENT_PLANT, EVENT_WATER, EVENT_HARVEST, EVENT_SELL, EVENT_DAY, EVENT_SEASON,
-  EVENT_GOAL, EVENT_DENIED,
+  createWorld, resetWorld, plant, water, harvest, clearPlot, applyCompost,
+  buySeed, sellBasket, endDay, plotRect, isMature, seasonOf, finalScore,
+  EVENT_PLANT, EVENT_WATER, EVENT_HARVEST, EVENT_SELL, EVENT_DAY,
+  EVENT_SEASON, EVENT_GOAL, EVENT_DENIED, EVENT_OVER, EVENT_COMPOST,
+  EVENT_PEST,
 } from './world.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, ACTION_SELL, ACTION_MUTE, createInput } from './input.js';
-import { createRenderer, GARDEN, SCREEN_TITLE, SCREEN_PLAY, SCREEN_PAUSED, SCREEN_SEASON, burst, floatText } from './render.js';
+import {
+  ACTION_CONFIRM, ACTION_PAUSE, ACTION_SELL, ACTION_MUTE, ACTION_RESTART,
+  createInput,
+} from './input.js';
+import {
+  createRenderer,
+  SCREEN_TITLE, SCREEN_PLAY, SCREEN_PAUSED, SCREEN_SEASON, SCREEN_OVER,
+  burst, floatText,
+} from './render.js';
 import { createAudio } from './audio.js';
 import { stageShot } from './shots.js';
 
@@ -81,6 +90,14 @@ function runGame() {
     bannerUntil = t + seconds;
   }
 
+  function refreshBest() {
+    const score = finalScore(world.state);
+    if (score > best) {
+      best = score;
+      saveBest(best);
+    }
+  }
+
   function startGame() {
     resetWorld(world);
     world.state.message = 'Pick a seed, then click a bed to plant it.';
@@ -99,6 +116,7 @@ function runGame() {
     else if (tool.kind === 'water') events = water(world, plotIndex);
     else if (tool.kind === 'harvest') events = harvest(world, plotIndex);
     else if (tool.kind === 'shovel') events = clearPlot(world, plotIndex);
+    else if (tool.kind === 'compost') events = applyCompost(world, plotIndex);
     if (events & EVENT_PLANT) {
       audio.plant();
       burst(cx, cy - 10, '#7ed957', 10);
@@ -106,9 +124,20 @@ function runGame() {
       audio.water();
       burst(cx, cy - 20, '#6db3f2', 14);
     } else if (events & EVENT_HARVEST) {
-      audio.harvest();
+      if (plot.gold) {
+        audio.golden();
+        floatText(cx, r.y + 10, '★ GOLDEN +1 🧺', '#ffd94d');
+      } else {
+        audio.harvest();
+        floatText(cx, r.y + 10, '+1 🧺', '#ffd94d');
+      }
       burst(cx, cy - 10, '#ffd94d', 16);
-      floatText(cx, r.y + 10, '+1 🧺', '#ffd94d');
+    } else if (events & EVENT_COMPOST) {
+      audio.compost();
+      burst(cx, cy - 10, '#c9a86a', 12);
+    } else if (events & EVENT_PEST) {
+      audio.pest();
+      burst(cx, cy - 10, '#8a8a8a', 8);
     } else if (events & EVENT_DENIED) {
       audio.denied();
       if (tool.kind === 'harvest' && plot.crop && !isMature(plot)) {
@@ -117,6 +146,8 @@ function runGame() {
         world.state.message = 'That bed is already planted.';
       } else if (tool.kind === 'seed' && plot.weed) {
         world.state.message = 'A weed is in the way — clear it with the shovel (X).';
+      } else if (tool.kind === 'seed' && plot.pest) {
+        world.state.message = 'Aphids are on that crop — clear them with the shovel (X) first.';
       }
     }
     return events;
@@ -125,17 +156,19 @@ function runGame() {
   function doEndDay() {
     const events = endDay(world);
     audio.day();
-    if (events & EVENT_SEASON) {
+    if (events & EVENT_OVER) {
+      screen = SCREEN_OVER;
+      refreshBest();
+      audio.over();
+      announce(`Game over. Final score ${finalScore(world.state)}. Press R to play again.`);
+    } else if (events & EVENT_SEASON) {
       screen = SCREEN_SEASON;
       showBanner(`${seasonOf(world.state).name} begins!`, `${CROP_BY_ID[seasonOf(world.state).star].name} pays double this season`, 2.6);
       announce(`Season ${world.state.seasonsDone} complete. A new season begins.`);
     } else {
       showBanner(`Day ${world.state.day} — ${seasonOf(world.state).name}`, world.state.message, 1.8);
     }
-    if (world.state.totalEarned > best) {
-      best = world.state.totalEarned;
-      saveBest(best);
-    }
+    refreshBest();
     return events;
   }
 
@@ -144,14 +177,14 @@ function runGame() {
     if (events & EVENT_SELL) {
       audio.sell();
       floatText(1060, 690, `+${world.state.coins}¢`, '#ffd94d');
-      if (events & EVENT_GOAL) showBanner('⭐ Season goal reached!', `Bonus +50 coins!`, 2.4);
+      if (events & EVENT_GOAL) {
+        audio.goal();
+        showBanner('⭐ Season goal reached!', `Bonus +50 coins!`, 2.4);
+      }
     } else {
       audio.denied();
     }
-    if (world.state.totalEarned > best) {
-      best = world.state.totalEarned;
-      saveBest(best);
-    }
+    refreshBest();
   }
 
   function handleClick(click) {
@@ -168,6 +201,7 @@ function runGame() {
       screen = SCREEN_PLAY;
       return;
     }
+    if (screen === SCREEN_OVER) return;
     // Sidebar: seeds, buy buttons, tools.
     const hit = input.sidebarHit(click.x, click.y);
     if (hit) {
@@ -184,7 +218,9 @@ function runGame() {
           ? 'Watering can in hand — click a bed to water it.'
           : hit.kind === 'harvest'
             ? 'Harvest mode — click a ripe crop to pick it.'
-            : 'Shovel in hand — click a weed or withered plant to clear it.';
+            : hit.kind === 'compost'
+              ? 'Compost in hand — click a bed to make its soil rich.'
+              : 'Shovel in hand — click a weed, aphids or a withered plant to clear it.';
       }
       return;
     }
@@ -212,8 +248,13 @@ function runGame() {
       const muted = audio.toggleMute();
       world.state.message = muted ? 'Sound off. (M to turn back on)' : 'Sound on.';
     }
+    if (actions & ACTION_RESTART) {
+      startGame();
+      return;
+    }
     if (actions & ACTION_CONFIRM && screen === SCREEN_TITLE) startGame();
     else if (actions & ACTION_CONFIRM && screen === SCREEN_SEASON) screen = SCREEN_PLAY;
+    else if (actions & ACTION_CONFIRM && screen === SCREEN_OVER) startGame();
     else if (actions & ACTION_CONFIRM && screen === SCREEN_PLAY) doEndDay();
     else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
       screen = SCREEN_PAUSED;
@@ -225,7 +266,7 @@ function runGame() {
     if (actions & ACTION_SELL && screen === SCREEN_PLAY) doSell();
     const toolKey = input.takeToolKey();
     if (toolKey) {
-      if (toolKey === 'water' || toolKey === 'harvest' || toolKey === 'shovel') {
+      if (toolKey === 'water' || toolKey === 'harvest' || toolKey === 'shovel' || toolKey === 'compost') {
         tool = { kind: toolKey };
       } else {
         tool = { kind: 'seed', crop: toolKey };
@@ -267,8 +308,11 @@ function runGame() {
     get coins() { return world.state.coins; },
     get day() { return world.state.day; },
     get plots() { return world.state.plots; },
+    get score() { return finalScore(world.state); },
+    get over() { return world.state.over; },
     endDay: () => doEndDay(),
     sell: () => doSell(),
+    restart: () => startGame(),
   };
 
   announce('Sunny Acres. Press Space or click to start.');
@@ -277,3 +321,5 @@ function runGame() {
 
 if (shot) runShot(shot);
 else runGame();
+
+export { STEP };

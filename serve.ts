@@ -1,5 +1,5 @@
-// A tiny static server for game/ (Node 22, standard library only), so the entry can be
-// played locally without a build step: `node serve.ts` serves game/ on
+// A tiny static server for game/ (Node 22, standard library only), so the entry
+// can be played locally without a build step: `node serve.ts` serves game/ on
 // http://localhost:8080. Development convenience, not a web server for the internet.
 import { createReadStream, statSync } from 'node:fs';
 import { createServer } from 'node:http';

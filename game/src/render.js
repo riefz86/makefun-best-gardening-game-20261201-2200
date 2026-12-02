@@ -1,19 +1,25 @@
-// Sunny Acres — everything the eye sees: sky, beds, plants at every stage, the seed
-// and harvest inventory, the season calendar, and the watering can in hand.
-// One job only: painting. It never changes the world, it only reads it.
+// Sunny Acres — everything the eye sees: sky, beds, plants at every stage, aphids,
+// rich soil, the seed and harvest inventory, the season calendar, the market
+// demand, and the watering can in hand. One job only: painting. It never
+// changes the world, it only reads it.
 
-import { CROPS, CROP_BY_ID, SEASONS, SEASON_DAYS } from './config.js';
-import { plotStage, isMature, seasonOf, seasonGoal, sellPrice, basketValue, basketCount, plotRect } from './world.js';
+import {
+  CROPS, CROP_BY_ID, SEASONS, SEASON_DAYS, GAME_SEASONS,
+  HUD_H, SIDEBAR_W, BOTTOM_Y, GARDEN,
+  SEED_LIST_Y, SEED_CARD_H, SEED_CARD_STEP,
+  TOOL_LIST_Y, TOOL_ROW_H, TOOL_ROW_STEP,
+  BASKET_BOX_Y, BASKET_BOX_H,
+} from './config.js';
+import {
+  plotStage, isMature, isThirsty, seasonOf, seasonGoal, sellPrice,
+  basketValue, basketCount, basketGoldCount, finalScore, plotRect,
+} from './world.js';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
 export const SCREEN_PAUSED = 'paused';
 export const SCREEN_SEASON = 'season';
-
-export const SIDEBAR_W = 216;
-export const HUD_H = 72;
-export const GARDEN = { x: 232, y: 88, width: 1032, height: 556, gap: 10 };
-export const BOTTOM_Y = 656;
+export const SCREEN_OVER = 'over';
 
 const particles = [];
 const floats = [];
@@ -239,6 +245,26 @@ function drawWateringCan(ctx, x, y, scale = 1) {
   ctx.restore();
 }
 
+function drawCompostPile(ctx, x, y, scale = 1) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+  ctx.fillStyle = '#6b4a2b';
+  ctx.beginPath();
+  ctx.arc(0, 2, 10, Math.PI, 0);
+  ctx.fill();
+  ctx.fillStyle = '#7ed957';
+  ctx.beginPath();
+  ctx.moveTo(-4, -2);
+  ctx.lineTo(-8, -10);
+  ctx.lineTo(0, -6);
+  ctx.lineTo(4, -12);
+  ctx.lineTo(6, -2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
 export function createRenderer(canvas) {
   const ctx = canvas.getContext('2d');
   const W = canvas.width;
@@ -250,15 +276,29 @@ export function createRenderer(canvas) {
     grad.addColorStop(1, season.sky[1]);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, W, H);
-    // Sun.
-    ctx.fillStyle = '#ffd94d';
+    // Sun: bigger and redder on a heatwave day.
+    const hot = weather === 'heat';
+    ctx.fillStyle = hot ? '#ff7b2f' : '#ffd94d';
     ctx.beginPath();
-    ctx.arc(1210, 46, 24, 0, Math.PI * 2);
+    ctx.arc(1210, 46, hot ? 30 : 24, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = 'rgba(255,217,77,0.25)';
+    ctx.fillStyle = hot ? 'rgba(255,123,47,0.25)' : 'rgba(255,217,77,0.25)';
     ctx.beginPath();
     ctx.arc(1210, 46, 36 + Math.sin(t) * 3, 0, Math.PI * 2);
     ctx.fill();
+    if (hot) {
+      // Heat shimmer rising from the garden.
+      ctx.strokeStyle = 'rgba(255,140,60,0.35)';
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 8; i += 1) {
+        const hx = 300 + i * 110;
+        const hy = 640 + Math.sin(t * 2 + i) * 6;
+        ctx.beginPath();
+        ctx.moveTo(hx, hy);
+        ctx.quadraticCurveTo(hx + 8, hy - 14, hx, hy - 28);
+        ctx.stroke();
+      }
+    }
     // Clouds drift.
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
     for (let i = 0; i < 3; i += 1) {
@@ -285,6 +325,7 @@ export function createRenderer(canvas) {
 
   function drawHud(state, best) {
     const season = seasonOf(state);
+    const demandCrop = CROP_BY_ID[state.demand];
     ctx.fillStyle = 'rgba(46,74,42,0.92)';
     ctx.fillRect(0, 0, W, HUD_H);
     ctx.fillStyle = '#fff';
@@ -294,8 +335,8 @@ export function createRenderer(canvas) {
     ctx.fillText('🌻 Sunny Acres', 16, 26);
     ctx.font = '13px system-ui, sans-serif';
     ctx.fillStyle = '#cfe8c0';
-    ctx.fillText('Grow. Water. Harvest. Get rich, one season at a time.', 16, 54);
-    // Coins.
+    ctx.fillText('Grow. Water. Harvest. Four seasons to get rich.', 16, 54);
+    // Coins and haul.
     ctx.fillStyle = '#ffd94d';
     ctx.beginPath();
     ctx.arc(430, 36, 15, 0, Math.PI * 2);
@@ -310,16 +351,16 @@ export function createRenderer(canvas) {
     ctx.fillText(`${state.coins}`, 452, 37);
     ctx.font = '12px system-ui, sans-serif';
     ctx.fillStyle = '#cfe8c0';
-    ctx.fillText(`best ${best}`, 452, 58);
+    ctx.fillText(`haul ${state.totalEarned}¢ · best ${best}`, 452, 58);
     // Season calendar: 10 day cells.
-    const calX = 560;
+    const calX = 600;
     ctx.fillStyle = '#fff';
     ctx.font = 'bold 15px system-ui, sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText(`${season.name} — Day ${state.day}/${SEASON_DAYS}`, calX, 18);
+    ctx.fillText(`${season.name} — Day ${state.day}/${SEASON_DAYS} · Season ${Math.min(state.seasonsDone + 1, GAME_SEASONS)}/${GAME_SEASONS}`, calX, 18);
     ctx.font = '12px system-ui, sans-serif';
     ctx.fillStyle = '#ffd94d';
-    ctx.fillText(`★ ${CROP_BY_ID[season.star].name} pays double`, calX, 36);
+    ctx.fillText(`★ ${CROP_BY_ID[season.star].name} pays double · 🔥 ${demandCrop.name} in demand +50%`, calX, 36);
     for (let d = 1; d <= SEASON_DAYS; d += 1) {
       const x = calX + (d - 1) * 22;
       const y = 46;
@@ -332,26 +373,26 @@ export function createRenderer(canvas) {
       ctx.fillText(`${d}`, x + 9, y + 9);
     }
     // Weather + forecast.
-    const weatherText = state.weather === 'rainy' ? '🌧 Rain' : state.weather === 'cloudy' ? '☁️ Cloudy' : '☀️ Sunny';
-    const nextText = state.forecast === 'rainy' ? 'Rainy' : state.forecast === 'cloudy' ? 'Cloudy' : 'Sunny';
+    const weatherText = state.weather === 'rainy' ? '🌧 Rain' : state.weather === 'cloudy' ? '☁️ Cloudy' : state.weather === 'heat' ? '🔥 Heatwave' : '☀️ Sunny';
+    const nextText = state.forecast === 'rainy' ? 'Rainy' : state.forecast === 'cloudy' ? 'Cloudy' : state.forecast === 'heat' ? 'Heatwave' : 'Sunny';
     ctx.fillStyle = '#fff';
     ctx.font = '15px system-ui, sans-serif';
     ctx.textAlign = 'right';
-    ctx.fillText(`Today: ${weatherText} · Next: ${nextText}`, 1248, 26);
+    ctx.fillText(`Today: ${weatherText} · Next: ${nextText}`, 1248, 24);
     // Season goal bar.
     const goal = seasonGoal(state);
     const gx = 1010;
     const gw = 254;
-    ctx.fillStyle = 'rgba(255,255,255,0.25)';
-    roundRect(ctx, gx, 44, gw, 12, 6);
-    ctx.fill();
-    ctx.fillStyle = state.goalReached ? '#ffd94d' : '#7ed957';
-    roundRect(ctx, gx, 44, gw * Math.min(1, state.seasonEarned / goal), 12, 6);
-    ctx.fill();
     ctx.fillStyle = '#fff';
     ctx.font = '12px system-ui, sans-serif';
     ctx.textAlign = 'right';
-    ctx.fillText(state.goalReached ? `★ Goal ${goal} reached!` : `Season goal ${state.seasonEarned}/${goal}`, 1248, 52);
+    ctx.fillText(state.goalReached ? `★ Goal ${goal} reached!` : `Season goal ${state.seasonEarned}/${goal}`, 1248, 44);
+    ctx.fillStyle = 'rgba(255,255,255,0.25)';
+    roundRect(ctx, gx, 52, gw, 12, 6);
+    ctx.fill();
+    ctx.fillStyle = state.goalReached ? '#ffd94d' : '#7ed957';
+    roundRect(ctx, gx, 52, gw * Math.min(1, state.seasonEarned / goal), 12, 6);
+    ctx.fill();
   }
 
   function drawSidebar(state, tool, hover) {
@@ -362,23 +403,24 @@ export function createRenderer(canvas) {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillText('🌱 SEEDS  (click to pick)', 12, HUD_H + 16);
-    let y = HUD_H + 34;
     const season = seasonOf(state);
     for (let i = 0; i < CROPS.length; i += 1) {
       const crop = CROPS[i];
+      const y = SEED_LIST_Y + i * SEED_CARD_STEP;
       const owned = state.seeds[crop.id] || 0;
       const selected = tool.kind === 'seed' && tool.crop === crop.id;
       const isStar = season.star === crop.id;
+      const isDemand = state.demand === crop.id;
       ctx.fillStyle = selected ? '#ffe9a8' : owned > 0 ? '#fff' : '#f0e6d2';
-      roundRect(ctx, 10, y, SIDEBAR_W - 20, 52, 8);
+      roundRect(ctx, 10, y, SIDEBAR_W - 20, SEED_CARD_H, 8);
       ctx.fill();
       ctx.strokeStyle = selected ? '#e8a100' : '#d8c9a8';
       ctx.lineWidth = selected ? 2.5 : 1;
       ctx.stroke();
-      drawPlant(ctx, crop, 3, 34, y + 44, 0.55, 0);
+      drawPlant(ctx, crop, 3, 34, y + SEED_CARD_H - 6, 0.5, 0);
       ctx.fillStyle = '#2e4a2a';
       ctx.font = 'bold 13px system-ui, sans-serif';
-      ctx.fillText(`${crop.name}${isStar ? ' ★2×' : ''}`, 56, y + 14);
+      ctx.fillText(`${crop.name}${isStar ? ' ★2×' : ''}${isDemand ? ' 🔥' : ''}`, 56, y + 14);
       ctx.font = '11px system-ui, sans-serif';
       ctx.fillStyle = '#6b7a5e';
       ctx.fillText(`${crop.days}d · sells ${sellPrice(state, crop.id)}¢`, 56, y + 32);
@@ -388,29 +430,31 @@ export function createRenderer(canvas) {
       ctx.fillText(`×${owned}`, 152, y + 14);
       // Buy button.
       ctx.fillStyle = '#4a90d9';
-      roundRect(ctx, 158, y + 26, 38, 20, 5);
+      roundRect(ctx, 158, y + 26, 38, 18, 5);
       ctx.fill();
       ctx.fillStyle = '#fff';
       ctx.font = 'bold 11px system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(`+${crop.seed}¢`, 177, y + 37);
+      ctx.fillText(`+${crop.seed}¢`, 177, y + 36);
       ctx.textAlign = 'left';
-      y += 58;
     }
-    // Tools.
+    // Tools: water, harvest, shovel, compost.
     ctx.fillStyle = '#2e4a2a';
     ctx.font = 'bold 14px system-ui, sans-serif';
-    ctx.fillText('🧰 TOOLS', 12, y + 8);
-    y += 24;
+    ctx.textAlign = 'left';
+    ctx.fillText('🧰 TOOLS', 12, TOOL_LIST_Y - 16);
     const tools = [
       { kind: 'water', label: 'Water Can (W)', icon: 'can' },
       { kind: 'harvest', label: 'Harvest (H)', icon: 'basket' },
       { kind: 'shovel', label: 'Shovel (X)', icon: 'shovel' },
+      { kind: 'compost', label: `Compost (C) ×${state.compost}`, icon: 'compost' },
     ];
-    for (const tdef of tools) {
+    for (let k = 0; k < tools.length; k += 1) {
+      const tdef = tools[k];
+      const y = TOOL_LIST_Y + k * TOOL_ROW_STEP;
       const selected = tool.kind === tdef.kind;
       ctx.fillStyle = selected ? '#cfe8ff' : '#fff';
-      roundRect(ctx, 10, y, SIDEBAR_W - 20, 34, 8);
+      roundRect(ctx, 10, y, SIDEBAR_W - 20, TOOL_ROW_H, 8);
       ctx.fill();
       ctx.strokeStyle = selected ? '#2f7fc9' : '#d8c9a8';
       ctx.lineWidth = selected ? 2.5 : 1;
@@ -425,6 +469,8 @@ export function createRenderer(canvas) {
         ctx.arc(26, y + 10, 4, 0, Math.PI * 2);
         ctx.arc(34, y + 9, 4, 0, Math.PI * 2);
         ctx.fill();
+      } else if (tdef.icon === 'compost') {
+        drawCompostPile(ctx, 30, y + 18, 0.9);
       } else {
         ctx.strokeStyle = '#7a5a33';
         ctx.lineWidth = 3;
@@ -443,6 +489,7 @@ export function createRenderer(canvas) {
       }
       ctx.fillStyle = '#2e4a2a';
       ctx.font = 'bold 13px system-ui, sans-serif';
+      ctx.textAlign = 'left';
       ctx.fillText(tdef.label, 48, y + 18);
       if (tdef.kind === 'water' && selected) {
         ctx.fillStyle = '#2f7fc9';
@@ -451,43 +498,51 @@ export function createRenderer(canvas) {
         ctx.fillText('in hand', SIDEBAR_W - 14, y + 18);
         ctx.textAlign = 'left';
       }
-      y += 40;
     }
     // Harvest basket.
     ctx.fillStyle = '#2e4a2a';
     ctx.font = 'bold 14px system-ui, sans-serif';
-    ctx.fillText('🧺 HARVEST BASKET', 12, y + 8);
-    y += 26;
+    ctx.textAlign = 'left';
+    ctx.fillText('🧺 HARVEST BASKET', 12, BASKET_BOX_Y - 14);
     ctx.fillStyle = '#fff';
-    roundRect(ctx, 10, y, SIDEBAR_W - 20, 96, 8);
+    roundRect(ctx, 10, BASKET_BOX_Y, SIDEBAR_W - 20, BASKET_BOX_H, 8);
     ctx.fill();
     ctx.strokeStyle = '#d8c9a8';
     ctx.stroke();
-    let by = y + 14;
+    let by = BASKET_BOX_Y + 16;
+    let shown = 0;
     let any = false;
     for (const crop of CROPS) {
-      const n = state.basket[crop.id] || 0;
-      if (n > 0) {
+      const entry = state.basket[crop.id] || { n: 0, gold: 0 };
+      if (entry.n > 0) {
         any = true;
-        ctx.fillStyle = '#2e4a2a';
-        ctx.font = '13px system-ui, sans-serif';
-        ctx.fillText(`${crop.name} ×${n}`, 20, by);
-        ctx.textAlign = 'right';
-        ctx.fillText(`${n * sellPrice(state, crop.id)}¢`, SIDEBAR_W - 20, by);
-        ctx.textAlign = 'left';
-        by += 18;
+        if (shown < 3) {
+          ctx.fillStyle = '#2e4a2a';
+          ctx.font = '13px system-ui, sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText(`${crop.name} ×${entry.n}${entry.gold > 0 ? ` ★${entry.gold}` : ''}`, 20, by);
+          ctx.textAlign = 'right';
+          ctx.fillText(`${entry.n * sellPrice(state, crop.id)}¢`, SIDEBAR_W - 20, by);
+          ctx.textAlign = 'left';
+          by += 18;
+        }
+        shown += 1;
       }
     }
     if (!any) {
       ctx.fillStyle = '#8a8a7a';
       ctx.font = '12px system-ui, sans-serif';
       ctx.fillText('Empty — pick ripe crops!', 20, by);
-      by += 18;
+    } else if (shown > 3) {
+      ctx.fillStyle = '#8a8a7a';
+      ctx.font = '12px system-ui, sans-serif';
+      ctx.fillText(`+${shown - 3} more kinds…`, 20, by);
     }
     const value = basketValue(state);
     ctx.fillStyle = '#2e7d32';
     ctx.font = 'bold 14px system-ui, sans-serif';
-    ctx.fillText(`Total: ${value}¢  (S to sell)`, 20, y + 82);
+    ctx.textAlign = 'left';
+    ctx.fillText(`Total: ${value}¢  (S to sell)`, 20, BASKET_BOX_Y + BASKET_BOX_H - 12);
   }
 
   function drawGarden(state, hover, t) {
@@ -513,10 +568,18 @@ export function createRenderer(canvas) {
       ctx.fillStyle = '#8a5a33';
       roundRect(ctx, r.x - 3, r.y - 3, r.w + 6, r.h + 6, 8);
       ctx.fill();
-      // Soil: darker when moist.
-      ctx.fillStyle = plot.moisture > 0 ? '#5d3a1e' : '#7a4a26';
+      // Soil: darker when moist, golden when rich.
+      ctx.fillStyle = plot.fertile
+        ? (plot.moisture > 0 ? '#6b4a1e' : '#8a6420')
+        : (plot.moisture > 0 ? '#5d3a1e' : '#7a4a26');
       roundRect(ctx, r.x, r.y, r.w, r.h, 6);
       ctx.fill();
+      if (plot.fertile) {
+        ctx.fillStyle = 'rgba(255,217,77,0.5)';
+        ctx.font = 'bold 11px system-ui, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText('✦ rich', r.x + 6, r.y + 14);
+      }
       if (plot.moisture > 0) {
         ctx.fillStyle = 'rgba(90,160,220,0.25)';
         roundRect(ctx, r.x, r.y + r.h - 10, r.w, 10, 5);
@@ -561,11 +624,23 @@ export function createRenderer(canvas) {
         const crop = CROP_BY_ID[plot.crop];
         const stage = plotStage(plot);
         drawPlant(ctx, crop, stage, cx, baseY, 1.0, t);
-        if (stage === 3) {
-          ctx.fillStyle = 'rgba(255,217,77,0.9)';
+        if (plot.pest) {
+          // Aphids: dark dots crawling on the leaves.
+          ctx.fillStyle = '#2b2b2b';
+          for (const [dx, dy] of [[-8, -18], [6, -26], [0, -12], [10, -16]]) {
+            ctx.beginPath();
+            ctx.arc(cx + dx, baseY + dy, 2.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.fillStyle = '#fff';
+          ctx.font = 'bold 12px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('🐛 aphids!', cx, r.y + 16);
+        } else if (stage === 3) {
+          ctx.fillStyle = plot.gold ? '#ffd94d' : 'rgba(255,217,77,0.9)';
           ctx.font = 'bold 13px system-ui, sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillText('✦ READY ✦', cx, r.y + 16);
+          ctx.fillText(plot.gold ? '★ GOLDEN ★' : '✦ READY ✦', cx, r.y + 16);
         } else {
           // Growth pips.
           for (let p = 0; p < crop.days; p += 1) {
@@ -573,6 +648,12 @@ export function createRenderer(canvas) {
             ctx.beginPath();
             ctx.arc(cx - (crop.days - 1) * 6 + p * 12, r.y + 14, 4, 0, Math.PI * 2);
             ctx.fill();
+          }
+          if (isThirsty(plot)) {
+            ctx.fillStyle = '#ff5a3c';
+            ctx.font = 'bold 16px system-ui, sans-serif';
+            ctx.textAlign = 'right';
+            ctx.fillText('!', r.x + r.w - 8, r.y + 18);
           }
         }
       }
@@ -645,12 +726,12 @@ export function createRenderer(canvas) {
     ctx.fillStyle = '#fff';
     ctx.font = 'bold 64px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('🌻 Sunny Acres', W / 2, 220);
+    ctx.fillText('🌻 Sunny Acres', W / 2, 210);
     ctx.font = '24px system-ui, sans-serif';
     ctx.fillStyle = '#ffe9a8';
-    ctx.fillText('A little garden, a big harvest.', W / 2, 262);
+    ctx.fillText('A little garden, four seasons, one big harvest.', W / 2, 252);
     ctx.fillStyle = 'rgba(255,251,240,0.95)';
-    roundRect(ctx, W / 2 - 320, 300, 640, 190, 14);
+    roundRect(ctx, W / 2 - 320, 288, 640, 220, 14);
     ctx.fill();
     ctx.fillStyle = '#2e4a2a';
     ctx.font = '16px system-ui, sans-serif';
@@ -658,46 +739,91 @@ export function createRenderer(canvas) {
     const lines = [
       '🌱  Pick a seed, click a bed to plant it.',
       '💧  Water beds every day — dry crops wither.',
-      '🧺  Pick ripe crops, sell the basket for coins.',
-      '⭐  Each season a star crop pays DOUBLE.',
-      '🌧  Rain waters every bed for free. Weeds sneak in overnight!',
+      '⭐  Watered every single day? The crop ripens GOLDEN.',
+      '🐛  Aphids nibble crops — clear them with the shovel.',
+      '🪱  Clearing weeds earns compost: rich soil grows 2× fast.',
+      '🔥  Each day the market wants one crop — it pays +50%.',
     ];
-    lines.forEach((line, i) => ctx.fillText(line, W / 2 - 290, 330 + i * 30));
+    lines.forEach((line, i) => ctx.fillText(line, W / 2 - 290, 318 + i * 30));
     ctx.fillStyle = '#fff';
     ctx.font = 'bold 22px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('Click or press SPACE to start', W / 2, 540);
+    ctx.fillText('Click or press SPACE to start', W / 2, 552);
     ctx.font = '15px system-ui, sans-serif';
     ctx.fillStyle = '#d8ecd0';
-    ctx.fillText(`Best haul: ${best} coins   ·   Keys: 1–6 seeds · W water · H harvest · X shovel · S sell · Space end day`, W / 2, 576);
+    ctx.fillText(`Best score: ${best}   ·   1–6 seeds · W water · H harvest · X shovel · C compost · S sell · Space end day · R restart`, W / 2, 588);
   }
 
   function drawSeasonSummary(state) {
     ctx.fillStyle = 'rgba(30,50,28,0.6)';
     ctx.fillRect(0, 0, W, H);
     ctx.fillStyle = 'rgba(255,251,240,0.97)';
-    roundRect(ctx, W / 2 - 300, 150, 600, 380, 16);
+    roundRect(ctx, W / 2 - 300, 140, 600, 400, 16);
     ctx.fill();
     ctx.fillStyle = '#2e4a2a';
     ctx.font = 'bold 34px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`🎉 ${seasonOf(state).name} is here!`, W / 2, 210);
+    ctx.fillText(`🎉 ${seasonOf(state).name} is here!`, W / 2, 200);
     ctx.font = '18px system-ui, sans-serif';
-    ctx.fillText(`Season ${state.seasonsDone} complete`, W / 2, 248);
+    ctx.fillText(`Season ${state.seasonsDone} of ${GAME_SEASONS} complete`, W / 2, 238);
     ctx.font = '16px system-ui, sans-serif';
     ctx.textAlign = 'left';
     const rows = [
       `🌱 Planted: ${state.stats.planted}`,
       `💧 Watered: ${state.stats.watered} times`,
-      `🧺 Harvested: ${state.stats.harvested}`,
+      `🧺 Harvested: ${state.stats.harvested} (${state.stats.gold} golden)`,
+      `🐛 Aphids cleared: ${state.stats.pestsCleared} · weeds pulled: ${state.stats.weedsCleared}`,
       `💰 Total earned: ${state.totalEarned} coins`,
       `⭐ New star crop: ${CROP_BY_ID[seasonOf(state).star].name} pays double!`,
     ];
-    rows.forEach((row, i) => ctx.fillText(row, W / 2 - 240, 300 + i * 34));
+    rows.forEach((row, i) => ctx.fillText(row, W / 2 - 240, 290 + i * 34));
     ctx.fillStyle = '#e8a100';
     ctx.font = 'bold 20px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('Press SPACE to keep gardening →', W / 2, 500);
+    ctx.fillText('Press SPACE to keep gardening →', W / 2, 512);
+  }
+
+  function drawGameOver(state, best) {
+    ctx.fillStyle = 'rgba(30,50,28,0.72)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(255,251,240,0.97)';
+    roundRect(ctx, W / 2 - 320, 110, 640, 500, 16);
+    ctx.fill();
+    const over = state.over || { title: 'Game over', detail: '' };
+    ctx.fillStyle = '#2e4a2a';
+    ctx.font = 'bold 40px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(over.reason === 'broke' ? '🥀 Game Over' : '🌻 Game Over', W / 2, 170);
+    ctx.font = 'bold 22px system-ui, sans-serif';
+    ctx.fillStyle = '#e8a100';
+    ctx.fillText(over.title, W / 2, 208);
+    ctx.font = '16px system-ui, sans-serif';
+    ctx.fillStyle = '#5a6b52';
+    ctx.fillText(over.detail, W / 2, 236);
+    // Final score, big and unmissable.
+    ctx.fillStyle = '#2e7d32';
+    ctx.font = 'bold 30px system-ui, sans-serif';
+    ctx.fillText('FINAL SCORE', W / 2, 292);
+    ctx.fillStyle = '#2e4a2a';
+    ctx.font = 'bold 64px system-ui, sans-serif';
+    ctx.fillText(`${finalScore(state)}`, W / 2, 352);
+    ctx.font = '16px system-ui, sans-serif';
+    ctx.fillStyle = '#5a6b52';
+    ctx.fillText(`coins in hand ${state.coins} + total earned ${state.totalEarned} · best ${best}`, W / 2, 384);
+    ctx.fillStyle = '#2e4a2a';
+    ctx.font = '16px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    const rows = [
+      `🌱 Planted: ${state.stats.planted}   💧 Watered: ${state.stats.watered}`,
+      `🧺 Harvested: ${state.stats.harvested} (${state.stats.gold} golden)   💰 Sold: ${state.stats.sold}`,
+      `🐛 Aphids cleared: ${state.stats.pestsCleared}   🌿 Weeds pulled: ${state.stats.weedsCleared}`,
+      `📅 Survived: ${state.seasonsDone} season${state.seasonsDone === 1 ? '' : 's'} of ${GAME_SEASONS}`,
+    ];
+    rows.forEach((row, i) => ctx.fillText(row, W / 2 - 260, 424 + i * 30));
+    ctx.fillStyle = '#e8a100';
+    ctx.font = 'bold 20px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Press R to play again', W / 2, 576);
   }
 
   function drawPaused() {
@@ -730,10 +856,12 @@ export function createRenderer(canvas) {
       buttons = drawBottom(state, tool);
       if (screen === SCREEN_SEASON) drawSeasonSummary(state);
       else if (screen === SCREEN_PAUSED) drawPaused();
+      else if (screen === SCREEN_OVER) drawGameOver(state, best);
       drawBanner(banner, t);
-      // Watering can follows the mouse when it is the tool in hand.
-      if (screen === SCREEN_PLAY && tool.kind === 'water' && mouse) {
-        drawWateringCan(ctx, mouse.x, mouse.y - 6, 1.1);
+      // The tool in hand follows the mouse.
+      if (screen === SCREEN_PLAY && mouse) {
+        if (tool.kind === 'water') drawWateringCan(ctx, mouse.x, mouse.y - 6, 1.1);
+        else if (tool.kind === 'compost') drawCompostPile(ctx, mouse.x, mouse.y - 6, 1.2);
       }
     }
     // Particles and floating texts on top.
@@ -756,5 +884,5 @@ export function createRenderer(canvas) {
     return buttons;
   }
 
-  return { draw, drawWateringCan };
+  return { draw, drawWateringCan, drawCompostPile };
 }

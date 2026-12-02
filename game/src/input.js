@@ -1,8 +1,13 @@
 // Sunny Acres — mouse and keyboard, turned into game actions.
 // One job only: reading the player's hands. It never changes the world itself.
+// Hit areas come from the layout constants in config.js, so the mouse and the
+// painter can never disagree about where a button is.
 
-import { CROPS } from './config.js';
-import { GARDEN, SIDEBAR_W, BOTTOM_Y } from './render.js';
+import {
+  CROPS, HUD_H, SIDEBAR_W, BOTTOM_Y, GARDEN,
+  SEED_LIST_Y, SEED_CARD_H, SEED_CARD_STEP,
+  TOOL_LIST_Y, TOOL_ROW_H, TOOL_ROW_STEP,
+} from './config.js';
 import { plotRect } from './world.js';
 
 export const ACTION_CONFIRM = 1;
@@ -10,8 +15,11 @@ export const ACTION_PAUSE = 2;
 export const ACTION_END_DAY = 4;
 export const ACTION_SELL = 8;
 export const ACTION_MUTE = 16;
+export const ACTION_RESTART = 32;
 
-/** A tool is { kind: 'seed'|'water'|'harvest'|'shovel', crop?: string }. */
+const TOOL_ORDER = ['water', 'harvest', 'shovel', 'compost'];
+
+/** A tool is { kind: 'seed'|'water'|'harvest'|'shovel'|'compost', crop?: string }. */
 export function createInput(canvas) {
   let mouse = { x: 0, y: 0, inside: false };
   let clicked = null;
@@ -45,11 +53,13 @@ export function createInput(canvas) {
     } else if (key === 'p' || key === 'escape') actions |= ACTION_PAUSE;
     else if (key === 's') actions |= ACTION_SELL;
     else if (key === 'm') actions |= ACTION_MUTE;
+    else if (key === 'r') actions |= ACTION_RESTART;
     else if (key >= '1' && key <= String(CROPS.length)) {
       toolKey = CROPS[Number(key) - 1].id;
     } else if (key === 'w') toolKey = 'water';
     else if (key === 'h') toolKey = 'harvest';
     else if (key === 'x') toolKey = 'shovel';
+    else if (key === 'c') toolKey = 'compost';
     else if (key === 'b') buyKey = true;
   });
 
@@ -89,22 +99,20 @@ export function createInput(canvas) {
     },
     /** Which sidebar seed card (index) or tool the point hits, or null. */
     sidebarHit(x, y) {
-      if (x > SIDEBAR_W || y < 72) return null;
-      // Seed cards start at y=106, each 58 tall.
-      let cy = 106;
+      if (x > SIDEBAR_W || y < HUD_H) return null;
+      // Seed cards: SEED_LIST_Y, each SEED_CARD_STEP apart, SEED_CARD_H tall.
       for (let i = 0; i < CROPS.length; i += 1) {
-        if (y >= cy && y < cy + 52) {
+        const cy = SEED_LIST_Y + i * SEED_CARD_STEP;
+        if (y >= cy && y < cy + SEED_CARD_H) {
           // The +buy button sits at the card's right end.
           if (x >= 168 && x <= 206) return { type: 'buy', index: i };
           return { type: 'seed', index: i };
         }
-        cy += 58;
       }
-      // Tool buttons start after the seeds.
-      let ty = 106 + CROPS.length * 58 + 24;
-      for (const kind of ['water', 'harvest', 'shovel']) {
-        if (y >= ty && y < ty + 34) return { type: 'tool', kind };
-        ty += 40;
+      // Tool rows: TOOL_LIST_Y, each TOOL_ROW_STEP apart, TOOL_ROW_H tall.
+      for (let k = 0; k < TOOL_ORDER.length; k += 1) {
+        const ty = TOOL_LIST_Y + k * TOOL_ROW_STEP;
+        if (y >= ty && y < ty + TOOL_ROW_H) return { type: 'tool', kind: TOOL_ORDER[k] };
       }
       return null;
     },

@@ -1,86 +1,75 @@
-// Sunny Acres v2 — the numbers that make the garden a game.
-// One job only: data. No drawing, no input, no state lives here.
-// v2 adds: compost (rich soil), golden crops for perfect watering, aphid pests,
-// a daily market demand, heatwaves, and a real ending after four seasons.
+// Sunny Acres — tuning, crop table and screen layout.
+// One place for every number the rest of the game reads.
 
-export const VIEW_WIDTH = 1280;
-export const VIEW_HEIGHT = 720;
-export const STEP = 1 / 60;
+export const VIEW = { w: 1280, h: 720 };
 
-export const COLS = 6;
-export const ROWS = 4;
-export const PLOT_COUNT = COLS * ROWS;
-
-// The garden runs four seasons of ten days; after the fourth, the harvest is
-// counted and the game ends with a final score.
-export const SEASON_DAYS = 10;
-export const GAME_SEASONS = 4;
-
-export const SEASONS = [
-  { name: 'Spring', star: 'radish', colour: '#7ec850', sky: ['#bfe8ff', '#e8f7d9'] },
-  { name: 'Summer', star: 'tomato', colour: '#f2a541', sky: ['#aee3ff', '#fff3c4'] },
-  { name: 'Autumn', star: 'pumpkin', colour: '#e07b39', sky: ['#ffd9a0', '#ffeecf'] },
-  { name: 'Winter', star: 'snowpea', colour: '#7fb2e5', sky: ['#cfe4f7', '#eef6ff'] },
-];
-
-// id, name, days to mature, seed price, sell price, leaf colour, fruit colour, draw key.
-export const CROPS = [
-  { id: 'radish',    name: 'Radish',    days: 2, seed: 4,  sell: 10, leaf: '#3fae5a', fruit: '#e14b6a', shape: 'bulb' },
-  { id: 'carrot',    name: 'Carrot',    days: 3, seed: 6,  sell: 16, leaf: '#2f9e4f', fruit: '#f08a24', shape: 'root' },
-  { id: 'sunflower', name: 'Sunflower', days: 3, seed: 8,  sell: 24, leaf: '#3d9b4f', fruit: '#f7c948', shape: 'head' },
-  { id: 'snowpea',   name: 'Snow Pea',  days: 3, seed: 8,  sell: 20, leaf: '#57b368', fruit: '#7ed957', shape: 'pod' },
-  { id: 'tomato',    name: 'Tomato',    days: 4, seed: 10, sell: 32, leaf: '#2e8b57', fruit: '#e23b2e', shape: 'vine' },
-  { id: 'pumpkin',   name: 'Pumpkin',   days: 5, seed: 14, sell: 48, leaf: '#3d8b40', fruit: '#f5821f', shape: 'mound' },
-];
-
-export const CROP_BY_ID = Object.fromEntries(CROPS.map((c) => [c.id, c]));
+export const DAYS_PER_SEASON = 10;
+export const SEASON_COUNT = 4;
+export const SEASON_NAMES = ['Spring', 'Summer', 'Autumn', 'Winter'];
+export const SEASON_COLORS = ['#7ec850', '#f2b234', '#d97b2f', '#7fb2d9'];
 
 export const START_COINS = 40;
-export const START_SEEDS = { radish: 4, carrot: 3, sunflower: 2, snowpea: 2, tomato: 2, pumpkin: 1 };
-export const SEASON_GOALS = [120, 160, 200, 240];
-export const GOAL_BONUS = 50;
-
-// Weeds sneak into empty beds overnight; clearing one earns a compost.
-export const WEED_CHANCE = 0.12;
-export const MAX_WEEDS = 4;
-
-// Aphids land on planted beds: a pestered bed does not grow, and after two days
-// with aphids it loses a day of growth. The shovel clears them.
-export const PEST_CHANCE = 0.10;
-export const MAX_PESTS = 3;
-export const PEST_EAT_DAYS = 2;
-
-// A crop left dry for this many days withers and must be cleared.
-export const DRY_DAYS_TO_WITHER = 2;
-
-// Weather rolls: rain waters every bed for free, clouds are plain, heatwaves
-// bake the moisture out of the soil by nightfall.
-export const RAIN_CHANCE = 0.16;
-export const CLOUD_CHANCE = 0.25;
-export const HEAT_CHANCE = 0.12;
-
-// A crop watered on every day of its life ripens golden and sells for half more.
-// The market wants one crop extra each day; it pays half more too.
-export const GOLD_MULT = 1.5;
+export const GOLDEN_MULT = 1.5;
 export const DEMAND_MULT = 1.5;
+export const WITHER_DRY_DAYS = 2;
 
-// Compost on a bed makes it rich soil: a watered day there grows two days'
-// worth, but the crop ripens too fast to turn golden. Speed or quality: choose.
-export const COMPOST_PER_CLEAR = 1;
+// Crop table: seed price, days of watered growth to ripen, sale price,
+// and the colours the renderer uses for the ripe plant.
+export const CROPS = [
+  { id: 'radish', name: 'Radish', seed: 4, grow: 2, sell: 9, body: '#d94f6a', leaf: '#3f9e4d', accent: '#ffffff' },
+  { id: 'carrot', name: 'Carrot', seed: 6, grow: 3, sell: 14, body: '#e8862e', leaf: '#4da34d', accent: '#ffd27a' },
+  { id: 'sunflower', name: 'Sunflower', seed: 8, grow: 4, sell: 20, body: '#f2c230', leaf: '#3f8f3a', accent: '#7a4a12' },
+  { id: 'tomato', name: 'Tomato', seed: 12, grow: 5, sell: 30, body: '#d9382b', leaf: '#2f7d32', accent: '#8fce5f' },
+  { id: 'pumpkin', name: 'Pumpkin', seed: 18, grow: 7, sell: 48, body: '#e07b1f', leaf: '#2e7d32', accent: '#f7c873' },
+];
 
-export const BEST_KEY = 'sunny-acres-best';
+export const START_SEEDS = { radish: 3, carrot: 2, sunflower: 1, tomato: 0, pumpkin: 0 };
 
-// ---- Layout: one source of truth, shared by the renderer and the mouse. ----
-export const HUD_H = 72;
-export const SIDEBAR_W = 216;
-export const BOTTOM_Y = 656;
-export const GARDEN = { x: 232, y: 88, width: 1032, height: 556, gap: 10 };
+// Overnight weather odds (rolled each evening for the coming night).
+export const WEATHER_ODDS = [
+  { id: 'sunny', weight: 60, label: 'Sunny' },
+  { id: 'rain', weight: 25, label: 'Rain' },
+  { id: 'heatwave', weight: 15, label: 'Heatwave' },
+];
 
-export const SEED_LIST_Y = 104;
-export const SEED_CARD_H = 48;
-export const SEED_CARD_STEP = 54;
-export const TOOL_LIST_Y = 452;
-export const TOOL_ROW_H = 34;
-export const TOOL_ROW_STEP = 38;
-export const BASKET_BOX_Y = 628;
-export const BASKET_BOX_H = 84;
+// Geometry of the garden grid: 4 columns x 3 rows of beds.
+export const GARDEN = {
+  x: 256, y: 84, cols: 4, rows: 3, bedW: 236, bedH: 168, gapX: 16, gapY: 16,
+};
+
+// Left panel with the seed cards and tool buttons.
+export const PANEL = {
+  x: 16, w: 224, cardH: 84, cardGap: 8, cardsY: 92,
+};
+
+// Tools the player can hold. `key` is the keyboard shortcut.
+export const TOOLS = [
+  { id: 'plant', name: 'Plant', key: '1' },
+  { id: 'water', name: 'Water', key: 'W' },
+  { id: 'harvest', name: 'Harvest', key: 'H' },
+  { id: 'shovel', name: 'Shovel', key: 'X' },
+  { id: 'compost', name: 'Compost', key: 'C' },
+];
+
+export function cropById(id) {
+  return CROPS.find((c) => c.id === id) || null;
+}
+
+export function seasonName(n) {
+  return SEASON_NAMES[(n - 1) % SEASON_NAMES.length];
+}
+
+export function bedRect(index) {
+  const col = index % GARDEN.cols;
+  const row = Math.floor(index / GARDEN.cols);
+  return {
+    x: GARDEN.x + col * (GARDEN.bedW + GARDEN.gapX),
+    y: GARDEN.y + row * (GARDEN.bedH + GARDEN.gapY),
+    w: GARDEN.bedW,
+    h: GARDEN.bedH,
+  };
+}
+
+export function bedCount() {
+  return GARDEN.cols * GARDEN.rows;
+}

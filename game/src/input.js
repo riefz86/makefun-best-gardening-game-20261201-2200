@@ -1,123 +1,153 @@
-// Sunny Acres — mouse and keyboard, turned into game actions.
-// One job only: reading the player's hands. It never changes the world itself.
-// Hit areas come from the layout constants in config.js, so the mouse and the
-// painter can never disagree about where a button is.
+// Sunny Acres — mouse and keyboard. Hit-tests the beds and the panel
+// buttons, then calls the world rules and plays the matching sound.
 
+import { CROPS, bedRect } from './config.js';
 import {
-  CROPS, HUD_H, SIDEBAR_W, BOTTOM_Y, GARDEN,
-  SEED_LIST_Y, SEED_CARD_H, SEED_CARD_STEP,
-  TOOL_LIST_Y, TOOL_ROW_H, TOOL_ROW_STEP,
-} from './config.js';
-import { plotRect } from './world.js';
+  resetWorld, startGame, selectSeed, buySeed, useToolOnBed,
+  sellBasket, endDay, setMessage,
+} from './world.js';
+import {
+  seedCardRect, seedBuyRect, toolButtonRect, endDayRect, sellRect, inRect,
+} from './render.js';
+import { sfx, toggleMute } from './audio.js';
+import { TOOLS } from './config.js';
 
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
-export const ACTION_END_DAY = 4;
-export const ACTION_SELL = 8;
-export const ACTION_MUTE = 16;
-export const ACTION_RESTART = 32;
+function canvasPos(canvas, event) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: ((event.clientX - rect.left) * canvas.width) / rect.width,
+    y: ((event.clientY - rect.top) * canvas.height) / rect.height,
+  };
+}
 
-const TOOL_ORDER = ['water', 'harvest', 'shovel', 'compost'];
+function bedAt(world, x, y) {
+  for (let i = 0; i < world.beds.length; i++) {
+    if (inRect(bedRect(i), x, y)) return i;
+  }
+  return -1;
+}
 
-/** A tool is { kind: 'seed'|'water'|'harvest'|'shovel'|'compost', crop?: string }. */
-export function createInput(canvas) {
-  let mouse = { x: 0, y: 0, inside: false };
-  let clicked = null;
-  let actions = 0;
-  let toolKey = null;
-  let buyKey = null;
+function playResultSound(kind, ok) {
+  if (!ok) {
+    sfx.error();
+    return;
+  }
+  if (kind === 'plant') sfx.plant();
+  else if (kind === 'water') sfx.water();
+  else if (kind === 'harvest') sfx.harvest();
+  else if (kind === 'shovel') sfx.shovel();
+  else if (kind === 'sell') sfx.coin();
+  else if (kind === 'day') sfx.day();
+}
 
-  function pos(event) {
-    const rect = canvas.getBoundingClientRect();
-    return {
-      x: (event.clientX - rect.left) * (canvas.width / rect.width),
-      y: (event.clientY - rect.top) * (canvas.height / rect.height),
-    };
+export function attachInput(canvas, world) {
+  function onMove(event) {
+    const p = canvasPos(canvas, event);
+    world.mouse = p;
+    world.hoverBed = bedAt(world, p.x, p.y);
   }
 
-  canvas.addEventListener('mousemove', (event) => {
-    mouse = { ...pos(event), inside: true };
-  });
-  canvas.addEventListener('mouseleave', () => {
-    mouse = { ...mouse, inside: false };
-  });
-  canvas.addEventListener('mousedown', (event) => {
-    clicked = pos(event);
-  });
-  window.addEventListener('keydown', (event) => {
-    if (event.repeat) return;
-    const key = event.key.toLowerCase();
-    if (key === ' ' || key === 'enter') {
-      actions |= ACTION_CONFIRM;
-      event.preventDefault();
-    } else if (key === 'p' || key === 'escape') actions |= ACTION_PAUSE;
-    else if (key === 's') actions |= ACTION_SELL;
-    else if (key === 'm') actions |= ACTION_MUTE;
-    else if (key === 'r') actions |= ACTION_RESTART;
-    else if (key >= '1' && key <= String(CROPS.length)) {
-      toolKey = CROPS[Number(key) - 1].id;
-    } else if (key === 'w') toolKey = 'water';
-    else if (key === 'h') toolKey = 'harvest';
-    else if (key === 'x') toolKey = 'shovel';
-    else if (key === 'c') toolKey = 'compost';
-    else if (key === 'b') buyKey = true;
-  });
+  function onClick(event) {
+    const p = canvasPos(canvas, event);
+    world.mouse = p;
+    if (world.phase === 'title') {
+      startGame(world);
+      sfx.day();
+      return;
+    }
+    if (world.phase !== 'play' || world.paused) return;
+    // Seed card buy buttons first (they sit on top of the cards).
+    for (let i = 0; i < CROPS.length; i++) {
+      if (inRect(seedBuyRect(i), p.x, p.y)) {
+        playResultSound('sell', buySeed(world, CROPS[i].id));
+        return;
+      }
+    }
+    for (let i = 0; i < CROPS.length; i++) {
+      if (inRect(seedCardRect(i), p.x, p.y)) {
+        selectSeed(world, CROPS[i].id);
+        setMessage(world, `${CROPS[i].name} selected — click a bed to plant it.`);
+        return;
+      }
+    }
+    for (let i = 0; i < TOOLS.length; i++) {
+      if (inRect(toolButtonRect(i), p.x, p.y)) {
+        world.tool = TOOLS[i].id;
+        setMessage(world, `${TOOLS[i].name} tool ready.`);
+        return;
+      }
+    }
+    if (inRect(endDayRect(), p.x, p.y)) {
+      playResultSound('day', endDay(world));
+      if (world.phase === 'over') sfx.over();
+      return;
+    }
+    if (inRect(sellRect(), p.x, p.y)) {
+      playResultSound('sell', sellBasket(world));
+      return;
+    }
+    const bed = bedAt(world, p.x, p.y);
+    if (bed >= 0) {
+      const kind = world.tool;
+      playResultSound(kind, useToolOnBed(world, bed));
+    }
+  }
 
-  return {
-    get mouse() {
-      return mouse.inside ? mouse : null;
-    },
-    /** Plot index under the mouse, or null. */
-    hoverPlot() {
-      if (!mouse.inside) return null;
-      for (let i = 0; i < 24; i += 1) {
-        const r = plotRect(i, GARDEN);
-        if (mouse.x >= r.x && mouse.x <= r.x + r.w && mouse.y >= r.y && mouse.y <= r.y + r.h) return i;
+  function onKey(event) {
+    const key = event.key.toLowerCase();
+    if (key === ' ') event.preventDefault();
+    if (key === 'r') {
+      resetWorld(world, (Math.random() * 2147483647) | 0);
+      setMessage(world, 'A fresh year begins — good luck!');
+      sfx.day();
+      return;
+    }
+    if (key === 'm') {
+      const nowMuted = toggleMute();
+      setMessage(world, nowMuted ? 'Sound off.' : 'Sound on.');
+      return;
+    }
+    if (world.phase === 'title') {
+      if (key === ' ' || key === 'enter') {
+        startGame(world);
+        sfx.day();
       }
-      return null;
-    },
-    /** The click since the last call, or null. */
-    takeClick() {
-      const c = clicked;
-      clicked = null;
-      return c;
-    },
-    takeActions() {
-      const a = actions;
-      actions = 0;
-      return a;
-    },
-    takeToolKey() {
-      const k = toolKey;
-      toolKey = null;
-      return k;
-    },
-    takeBuyKey() {
-      const b = buyKey;
-      buyKey = null;
-      return b;
-    },
-    /** Which sidebar seed card (index) or tool the point hits, or null. */
-    sidebarHit(x, y) {
-      if (x > SIDEBAR_W || y < HUD_H) return null;
-      // Seed cards: SEED_LIST_Y, each SEED_CARD_STEP apart, SEED_CARD_H tall.
-      for (let i = 0; i < CROPS.length; i += 1) {
-        const cy = SEED_LIST_Y + i * SEED_CARD_STEP;
-        if (y >= cy && y < cy + SEED_CARD_H) {
-          // The +buy button sits at the card's right end.
-          if (x >= 168 && x <= 206) return { type: 'buy', index: i };
-          return { type: 'seed', index: i };
-        }
-      }
-      // Tool rows: TOOL_LIST_Y, each TOOL_ROW_STEP apart, TOOL_ROW_H tall.
-      for (let k = 0; k < TOOL_ORDER.length; k += 1) {
-        const ty = TOOL_LIST_Y + k * TOOL_ROW_STEP;
-        if (y >= ty && y < ty + TOOL_ROW_H) return { type: 'tool', kind: TOOL_ORDER[k] };
-      }
-      return null;
-    },
-    inBottom(x, y) {
-      return y >= BOTTOM_Y;
-    },
+      return;
+    }
+    if (world.phase === 'over') return;
+    if (key === 'p') {
+      world.paused = !world.paused;
+      return;
+    }
+    if (world.paused) return;
+    if (key >= '1' && key <= '5') {
+      const crop = CROPS[Number(key) - 1];
+      if (crop) selectSeed(world, crop.id);
+      return;
+    }
+    if (key === 'w') { world.tool = 'water'; return; }
+    if (key === 'h') { world.tool = 'harvest'; return; }
+    if (key === 'x') { world.tool = 'shovel'; return; }
+    if (key === 'c') { world.tool = 'compost'; return; }
+    if (key === 's') {
+      playResultSound('sell', sellBasket(world));
+      return;
+    }
+    if (key === ' ') {
+      const wasOver = world.phase === 'over';
+      playResultSound('day', endDay(world));
+      if (!wasOver && world.phase === 'over') sfx.over();
+      return;
+    }
+    if (key === 'escape') world.tool = 'plant';
+  }
+
+  canvas.addEventListener('mousemove', onMove);
+  canvas.addEventListener('click', onClick);
+  window.addEventListener('keydown', onKey);
+  return () => {
+    canvas.removeEventListener('mousemove', onMove);
+    canvas.removeEventListener('click', onClick);
+    window.removeEventListener('keydown', onKey);
   };
 }

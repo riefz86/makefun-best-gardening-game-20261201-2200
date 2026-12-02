@@ -1,440 +1,369 @@
-// Sunny Acres — the garden itself: plots, crops, water, weeds, aphids, compost,
-// weather, market demand, days, seasons and the end of the game.
-// One job only: the rules. It knows nothing about the canvas, the mouse or sound.
-//
-// A plot: { crop, progress, moisture, dryDays, weed, withered, pest, pestDays,
-//   fertile, wateredDays, gold }.
-// crop is a crop id or null; progress counts watered days toward maturity.
-// wateredDays counts the days the crop was watered while growing: water it on
-// every day of its life and it ripens golden.
+// Sunny Acres — the rules. No drawing here: this file owns the garden
+// state and every action the player (or a test) can take on it.
 
 import {
-  COLS, ROWS, PLOT_COUNT, SEASONS, SEASON_DAYS, GAME_SEASONS, CROPS, CROP_BY_ID,
-  START_COINS, START_SEEDS, SEASON_GOALS, GOAL_BONUS, WEED_CHANCE, MAX_WEEDS,
-  PEST_CHANCE, MAX_PESTS, PEST_EAT_DAYS, DRY_DAYS_TO_WITHER,
-  RAIN_CHANCE, CLOUD_CHANCE, HEAT_CHANCE,
-  GOLD_MULT, DEMAND_MULT, COMPOST_PER_CLEAR,
+  CROPS, START_COINS, START_SEEDS, DAYS_PER_SEASON, SEASON_COUNT,
+  GOLDEN_MULT, DEMAND_MULT, WITHER_DRY_DAYS, WEATHER_ODDS,
+  cropById, bedCount, seasonName,
 } from './config.js';
+import { makeRng, weightedPick } from './random.js';
 
-export const EVENT_PLANT = 1;
-export const EVENT_WATER = 2;
-export const EVENT_HARVEST = 4;
-export const EVENT_SELL = 8;
-export const EVENT_DAY = 16;
-export const EVENT_SEASON = 32;
-export const EVENT_GOAL = 64;
-export const EVENT_DENIED = 128;
-export const EVENT_OVER = 256;
-export const EVENT_COMPOST = 512;
-export const EVENT_PEST = 1024;
+function emptyBed() {
+  return { crop: null, weed: false, aphid: false, rich: false };
+}
 
-export const WEATHER_SUNNY = 'sunny';
-export const WEATHER_CLOUDY = 'cloudy';
-export const WEATHER_RAINY = 'rainy';
-export const WEATHER_HEAT = 'heat';
+function freshBeds() {
+  const beds = [];
+  for (let i = 0; i < bedCount(); i++) beds.push(emptyBed());
+  return beds;
+}
 
-export const OVER_SEASONS = 'seasons';
-export const OVER_BROKE = 'broke';
-
-function emptyPlot() {
-  return {
-    crop: null, progress: 0, moisture: 0, dryDays: 0,
-    weed: false, withered: false, pest: false, pestDays: 0,
-    fertile: false, wateredDays: 0, gold: false,
+export function createWorld(seed) {
+  const world = {
+    rng: makeRng(seed),
+    phase: 'title', // 'title' | 'play' | 'over'
+    paused: false,
+    coins: START_COINS,
+    earned: 0,
+    day: 1,
+    season: 1,
+    weather: 'sunny',
+    demand: 'radish',
+    seeds: { ...START_SEEDS },
+    basket: [], // { type, golden }
+    compost: 0,
+    tool: 'plant',
+    selectedSeed: 'radish',
+    beds: freshBeds(),
+    mouse: { x: 640, y: 360 },
+    hoverBed: -1,
+    message: '',
+    messageAt: 0,
+    overReason: '',
+    stats: { planted: 0, harvested: 0, sold: 0, golden: 0, aphids: 0, weeds: 0, compostMade: 0 },
   };
+  world.weather = weightedPick(world.rng, WEATHER_ODDS);
+  world.demand = world.rng.pick(CROPS).id;
+  return world;
 }
 
-function rollWeather(random) {
-  const roll = random.next();
-  if (roll < RAIN_CHANCE) return WEATHER_RAINY;
-  if (roll < RAIN_CHANCE + CLOUD_CHANCE) return WEATHER_CLOUDY;
-  if (roll < RAIN_CHANCE + CLOUD_CHANCE + HEAT_CHANCE) return WEATHER_HEAT;
-  return WEATHER_SUNNY;
+// Start a brand-new year in place (same object, so the loop keeps it).
+export function resetWorld(world, seed) {
+  const fresh = createWorld(seed);
+  for (const key of Object.keys(fresh)) world[key] = fresh[key];
+  world.phase = 'play';
 }
 
-function rollDemand(random) {
-  return random.pick(CROPS).id;
+export function score(world) {
+  return world.earned + world.coins;
 }
 
-/** Growth stage of a plot's crop: 0 seed, 1 sprout, 2 growing, 3 mature (ready to pick). */
-export function plotStage(plot) {
-  if (!plot.crop) return -1;
-  const crop = CROP_BY_ID[plot.crop];
-  if (plot.progress >= crop.days) return 3;
-  if (plot.progress >= Math.ceil(crop.days * 0.66)) return 2;
-  if (plot.progress >= 1) return 1;
-  return 0;
+export function totalDay(world) {
+  return (world.season - 1) * DAYS_PER_SEASON + world.day;
 }
 
-export function isMature(plot) {
-  return plot.crop !== null && plotStage(plot) === 3;
+export function totalDays() {
+  return SEASON_COUNT * DAYS_PER_SEASON;
 }
 
-/** True when a crop is one dry day from withering — the player should water it now. */
-export function isThirsty(plot) {
-  return plot.crop !== null && !plot.withered && plot.moisture === 0
-    && plot.dryDays >= DRY_DAYS_TO_WITHER - 1;
+export function isRipe(bed) {
+  if (!bed.crop || bed.crop.withered) return false;
+  return bed.crop.progress >= cropById(bed.crop.type).grow;
 }
 
-export function seasonOf(state) {
-  return SEASONS[state.seasonIndex % SEASONS.length];
+export function livingCrop(bed) {
+  return bed.crop !== null && !bed.crop.withered;
 }
 
-export function seasonGoal(state) {
-  return SEASON_GOALS[state.seasonIndex % SEASON_GOALS.length];
+export function seedTotal(world) {
+  return Object.values(world.seeds).reduce((n, v) => n + v, 0);
 }
 
-/** What one crop sells for today: star crop doubles, golden pays half more, and
- * the crop the market demands today pays half more too. Multipliers stack. */
-export function sellPrice(state, cropId, gold = false) {
-  const crop = CROP_BY_ID[cropId];
-  let price = crop.sell;
-  if (seasonOf(state).star === cropId) price *= 2;
-  if (gold) price = Math.round(price * GOLD_MULT);
-  if (state.demand === cropId) price = Math.round(price * DEMAND_MULT);
-  return price;
-}
-
-/** The basket holds, per crop, how many were picked and how many of them golden. */
-export function basketValue(state) {
+export function basketValue(world) {
   let total = 0;
-  for (const crop of CROPS) {
-    const entry = state.basket[crop.id] || { n: 0, gold: 0 };
-    total += (entry.n - entry.gold) * sellPrice(state, crop.id, false);
-    total += entry.gold * sellPrice(state, crop.id, true);
-  }
+  for (const item of world.basket) total += salePrice(world, item);
   return total;
 }
 
-export function basketCount(state) {
-  return CROPS.reduce((n, c) => n + ((state.basket[c.id] || { n: 0 }).n), 0);
+export function salePrice(world, item) {
+  const crop = cropById(item.type);
+  let price = crop.sell;
+  if (item.golden) price *= GOLDEN_MULT;
+  if (world.demand === item.type) price *= DEMAND_MULT;
+  return Math.round(price);
 }
 
-export function basketGoldCount(state) {
-  return CROPS.reduce((n, c) => n + ((state.basket[c.id] || { gold: 0 }).gold), 0);
+export function setMessage(world, text) {
+  world.message = text;
+  world.messageAt = Date.now();
 }
 
-/** The final score: everything ever earned, plus the coins still in hand. */
-export function finalScore(state) {
-  return state.totalEarned + state.coins;
-}
+// ---- player actions (each returns true when it did something) ----
 
-/** True when the gardener has nothing left to grow with: no coins, no seeds,
- * an empty basket and no crop in any bed. */
-export function isBroke(state) {
-  if (state.coins > 0) return false;
-  if (basketCount(state) > 0) return false;
-  if (CROPS.some((c) => (state.seeds[c.id] || 0) > 0)) return false;
-  if (state.plots.some((p) => p.crop)) return false;
+export function selectSeed(world, id) {
+  if (!cropById(id)) return false;
+  world.selectedSeed = id;
+  world.tool = 'plant';
   return true;
 }
 
-export function createWorld(random) {
-  const state = {
-    day: 1,
-    seasonIndex: 0,
-    coins: START_COINS,
-    seeds: { ...START_SEEDS },
-    basket: Object.fromEntries(CROPS.map((c) => [c.id, { n: 0, gold: 0 }])),
-    plots: Array.from({ length: PLOT_COUNT }, () => emptyPlot()),
-    weather: WEATHER_SUNNY,
-    forecast: WEATHER_SUNNY,
-    demand: 'radish',
-    compost: 0,
-    seasonEarned: 0,
-    totalEarned: 0,
-    goalReached: false,
-    seasonsDone: 0,
-    over: null,
-    stats: { planted: 0, watered: 0, harvested: 0, gold: 0, sold: 0, pestsCleared: 0, weedsCleared: 0 },
-    message: 'Pick a seed, then click a bed to plant it.',
-  };
-  state.weather = rollWeather(random);
-  state.forecast = rollWeather(random);
-  state.demand = rollDemand(random);
-  return { state, random };
-}
-
-export function resetWorld(world) {
-  const fresh = createWorld(world.random);
-  world.state = fresh.state;
-}
-
-function markOver(world, reason) {
-  const s = world.state;
-  if (s.over) return;
-  if (reason === OVER_SEASONS) {
-    s.over = {
-      reason,
-      title: 'Four seasons done!',
-      detail: 'The year is over — the final harvest is counted.',
-    };
-  } else {
-    s.over = {
-      reason,
-      title: 'Out of coins!',
-      detail: 'No coins, no seeds, no crops and an empty basket — the garden is done.',
-    };
+export function buySeed(world, id) {
+  const crop = cropById(id);
+  if (!crop) return false;
+  if (world.coins < crop.seed) {
+    setMessage(world, `Need ${crop.seed} coins for ${crop.name} seeds — you have ${world.coins}.`);
+    return false;
   }
-  s.message = `${s.over.title} ${s.over.detail}`;
+  world.coins -= crop.seed;
+  world.seeds[id] = (world.seeds[id] || 0) + 1;
+  world.selectedSeed = id;
+  world.tool = 'plant';
+  setMessage(world, `Bought 1 ${crop.name} seed for ${crop.seed} coins.`);
+  checkBankrupt(world);
+  return true;
 }
 
-/** Plant one seed of `cropId` in plot `i`. Returns an event mask. */
-export function plant(world, i, cropId) {
-  const s = world.state;
-  if (s.over) return EVENT_DENIED;
-  const plot = s.plots[i];
-  const crop = CROP_BY_ID[cropId];
-  if (!crop || !plot || plot.crop || plot.weed || plot.withered) return EVENT_DENIED;
-  if ((s.seeds[cropId] || 0) <= 0) {
-    s.message = `No ${crop.name} seeds left — tap + to buy one for ${crop.seed} coins.`;
-    return EVENT_DENIED;
+export function plant(world, index) {
+  const bed = world.beds[index];
+  if (!bed) return false;
+  if (bed.crop) {
+    setMessage(world, 'That bed is already planted.');
+    return false;
   }
-  s.seeds[cropId] -= 1;
-  plot.crop = cropId;
-  plot.progress = 0;
-  plot.moisture = 0;
-  plot.dryDays = 0;
-  plot.wateredDays = 0;
-  plot.gold = false;
-  s.stats.planted += 1;
-  s.message = `${crop.name} planted. Water it every day for a golden crop!`;
-  return EVENT_PLANT;
-}
-
-/** Water plot `i`: one drink, up to two. Returns an event mask. */
-export function water(world, i) {
-  const s = world.state;
-  if (s.over) return EVENT_DENIED;
-  const plot = s.plots[i];
-  if (!plot || plot.moisture >= 2) return EVENT_DENIED;
-  plot.moisture += 1;
-  if (plot.crop) plot.dryDays = 0;
-  s.stats.watered += 1;
-  s.message = plot.crop ? 'Splish splash — watered!' : 'Soil watered. Plant something here!';
-  return EVENT_WATER;
-}
-
-/** Pick a mature crop from plot `i` into the harvest basket. Returns an event mask. */
-export function harvest(world, i) {
-  const s = world.state;
-  if (s.over) return EVENT_DENIED;
-  const plot = s.plots[i];
-  if (!plot || !isMature(plot)) return EVENT_DENIED;
-  const crop = CROP_BY_ID[plot.crop];
-  const entry = s.basket[plot.crop];
-  entry.n += 1;
-  if (plot.gold) {
-    entry.gold += 1;
-    s.stats.gold += 1;
+  if (bed.weed) {
+    setMessage(world, 'Weeds! Clear them with the shovel first.');
+    return false;
   }
-  s.stats.harvested += 1;
-  s.message = plot.gold
-    ? `Golden ${crop.name} harvested! It sells for ${sellPrice(s, plot.crop, true)} coins.`
-    : `${crop.name} harvested! Sell it from the basket (S).`;
-  const wasFertile = plot.fertile;
-  s.plots[i] = emptyPlot();
-  s.plots[i].fertile = wasFertile;
-  return EVENT_HARVEST;
+  const id = world.selectedSeed;
+  if ((world.seeds[id] || 0) <= 0) {
+    setMessage(world, `No ${cropById(id).name} seeds — tap + on its card to buy one.`);
+    return false;
+  }
+  world.seeds[id] -= 1;
+  bed.crop = { type: id, progress: 0, wateredToday: false, missedWater: false, dryDays: 0, golden: false, withered: false };
+  world.stats.planted += 1;
+  setMessage(world, `Planted ${cropById(id).name}. Water it every day for a golden crop!`);
+  return true;
 }
 
-/** Clear a weed, a withered plant or aphids from plot `i`. Returns an event mask. */
-export function clearPlot(world, i) {
-  const s = world.state;
-  if (s.over) return EVENT_DENIED;
-  const plot = s.plots[i];
-  if (!plot || (!plot.weed && !plot.withered && !plot.pest)) return EVENT_DENIED;
-  const hadWeed = plot.weed;
-  const hadWithered = plot.withered;
-  const hadPest = plot.pest;
-  if (hadPest && !hadWeed && !hadWithered) {
-    // Aphids live on the crop: clear the bugs, keep the plant.
-    plot.pest = false;
-    plot.pestDays = 0;
-    s.stats.pestsCleared += 1;
-    s.message = 'Aphids cleared — the crop can grow again.';
-    return EVENT_PLANT | EVENT_PEST;
+export function water(world, index) {
+  const bed = world.beds[index];
+  if (!bed || !livingCrop(bed)) {
+    setMessage(world, 'Nothing thirsty in that bed.');
+    return false;
   }
-  const wasFertile = plot.fertile;
-  s.plots[i] = emptyPlot();
-  s.plots[i].fertile = wasFertile;
-  s.compost += COMPOST_PER_CLEAR;
-  if (hadWeed) s.stats.weedsCleared += 1;
-  s.message = hadWeed
-    ? `Weed pulled out. +${COMPOST_PER_CLEAR} compost!`
-    : `Withered plant cleared. +${COMPOST_PER_CLEAR} compost!`;
-  return EVENT_PLANT;
+  if (bed.crop.wateredToday) {
+    setMessage(world, 'Already watered today.');
+    return false;
+  }
+  bed.crop.wateredToday = true;
+  bed.crop.dryDays = 0;
+  setMessage(world, `Watered the ${cropById(bed.crop.type).name}.`);
+  return true;
 }
 
-/** Spread one compost on plot `i`: rich soil grows twice as fast while watered. */
-export function applyCompost(world, i) {
-  const s = world.state;
-  if (s.over) return EVENT_DENIED;
-  const plot = s.plots[i];
-  if (!plot || s.compost <= 0) {
-    if (s.compost <= 0) s.message = 'No compost yet — clear weeds or withered plants to earn some.';
-    return EVENT_DENIED;
+export function harvest(world, index) {
+  const bed = world.beds[index];
+  if (!bed || !bed.crop) {
+    setMessage(world, 'Nothing to harvest here.');
+    return false;
   }
-  if (plot.fertile) {
-    s.message = 'This bed is already rich soil.';
-    return EVENT_DENIED;
+  if (bed.crop.withered) {
+    setMessage(world, 'It withered — shovel it away for compost.');
+    return false;
   }
-  s.compost -= 1;
-  plot.fertile = true;
-  s.message = 'Rich soil! This bed grows twice as fast while watered.';
-  return EVENT_COMPOST;
+  if (!isRipe(bed)) {
+    setMessage(world, 'Not ripe yet — keep watering it.');
+    return false;
+  }
+  const crop = bed.crop;
+  world.basket.push({ type: crop.type, golden: crop.golden });
+  if (crop.golden) world.stats.golden += 1;
+  world.stats.harvested += 1;
+  bed.crop = null;
+  setMessage(world, `Harvested a ${crop.golden ? 'GOLDEN ' : ''}${cropById(crop.type).name}! Sell it with S.`);
+  return true;
 }
 
-/** Buy one seed of `cropId` with coins. Returns an event mask. */
-export function buySeed(world, cropId) {
-  const s = world.state;
-  if (s.over) return EVENT_DENIED;
-  const crop = CROP_BY_ID[cropId];
-  if (!crop || s.coins < crop.seed) {
-    s.message = `Not enough coins for a ${crop ? crop.name : ''} seed.`;
-    return EVENT_DENIED;
+export function shovel(world, index) {
+  const bed = world.beds[index];
+  if (!bed) return false;
+  if (bed.weed) {
+    bed.weed = false;
+    world.compost += 1;
+    world.stats.weeds += 1;
+    world.stats.compostMade += 1;
+    setMessage(world, 'Cleared weeds — +1 compost.');
+    checkBankrupt(world);
+    return true;
   }
-  s.coins -= crop.seed;
-  s.seeds[cropId] = (s.seeds[cropId] || 0) + 1;
-  s.message = `Bought 1 ${crop.name} seed.`;
-  return EVENT_PLANT;
+  if (bed.crop && bed.crop.withered) {
+    bed.crop = null;
+    world.compost += 1;
+    world.stats.compostMade += 1;
+    setMessage(world, 'Cleared a withered plant — +1 compost.');
+    checkBankrupt(world);
+    return true;
+  }
+  if (bed.aphid) {
+    bed.aphid = false;
+    world.stats.aphids += 1;
+    setMessage(world, 'Brushed the aphids off — the plant is safe.');
+    return true;
+  }
+  if (bed.crop) {
+    setMessage(world, 'That crop is healthy — the shovel stays away.');
+    return false;
+  }
+  setMessage(world, 'Nothing to clear in that bed.');
+  return false;
 }
 
-/** Sell everything in the harvest basket. Returns an event mask. */
+export function applyCompost(world, index) {
+  const bed = world.beds[index];
+  if (!bed) return false;
+  if (bed.crop) {
+    setMessage(world, 'Compost goes on an empty bed, before planting.');
+    return false;
+  }
+  if (bed.weed) {
+    setMessage(world, 'Clear the weeds first.');
+    return false;
+  }
+  if (bed.rich) {
+    setMessage(world, 'This bed is already rich soil.');
+    return false;
+  }
+  if (world.compost <= 0) {
+    setMessage(world, 'No compost — clear weeds or withered plants to make some.');
+    return false;
+  }
+  world.compost -= 1;
+  bed.rich = true;
+  setMessage(world, 'Rich soil! Crops here grow twice as fast when watered (but never golden).');
+  return true;
+}
+
 export function sellBasket(world) {
-  const s = world.state;
-  if (s.over) return EVENT_DENIED;
-  const value = basketValue(s);
-  if (value <= 0) {
-    s.message = 'Basket is empty — harvest something first!';
-    return EVENT_DENIED;
+  if (world.basket.length === 0) {
+    setMessage(world, 'Basket is empty — harvest something first.');
+    return false;
   }
-  const count = basketCount(s);
-  const golds = basketGoldCount(s);
-  s.coins += value;
-  s.totalEarned += value;
-  s.seasonEarned += value;
-  s.stats.sold += count;
-  for (const crop of CROPS) s.basket[crop.id] = { n: 0, gold: 0 };
-  s.message = golds > 0
-    ? `Sold ${count} harvest (incl. ${golds} golden!) for ${value} coins!`
-    : `Sold ${count} harvest for ${value} coins!`;
-  if (!s.goalReached && s.seasonEarned >= seasonGoal(s)) {
-    s.goalReached = true;
-    s.coins += GOAL_BONUS;
-    s.totalEarned += GOAL_BONUS;
-    s.seasonEarned += GOAL_BONUS;
-    s.message += ` Season goal reached! Bonus +${GOAL_BONUS} coins!`;
-    return EVENT_SELL | EVENT_GOAL;
-  }
-  return EVENT_SELL;
+  const total = basketValue(world);
+  const count = world.basket.length;
+  world.coins += total;
+  world.earned += total;
+  world.stats.sold += count;
+  world.basket = [];
+  setMessage(world, `Sold ${count} crops for ${total} coins!`);
+  return true;
 }
 
-/**
- * End the day: watered crops grow (twice on rich soil), dry crops stall and may
- * wither, rain waters everything, a heatwave bakes the beds dry, aphids land and
- * nibble, weeds sprout, and the calendar moves on. After the fourth season the
- * game ends; a gardener with nothing left ends broke.
- * Returns an event mask.
- */
-export function endDay(world) {
-  const s = world.state;
-  if (s.over) return EVENT_DENIED;
-  const raining = s.weather === WEATHER_RAINY;
-  const baking = s.weather === WEATHER_HEAT;
-  for (const plot of s.plots) {
-    if (plot.crop && !plot.withered) {
-      if (plot.pest) {
-        // Aphids eat: no growth today, and every second day they cost a day.
-        plot.pestDays += 1;
-        if (plot.pestDays >= PEST_EAT_DAYS) {
-          plot.progress = Math.max(0, plot.progress - 1);
-          plot.pestDays = 0;
-        }
-      } else if (raining || plot.moisture > 0) {
-        const grown = plot.fertile ? 2 : 1;
-        plot.progress += grown;
-        plot.wateredDays += 1;
-        plot.dryDays = 0;
-        if (plot.progress >= CROP_BY_ID[plot.crop].days) {
-          plot.progress = CROP_BY_ID[plot.crop].days;
-          plot.gold = plot.wateredDays >= CROP_BY_ID[plot.crop].days && !plot.fertile;
-        }
-      } else {
-        plot.dryDays += 1;
-        if (plot.dryDays >= DRY_DAYS_TO_WITHER) plot.withered = true;
-      }
-      if (raining) plot.moisture = 2;
-      else if (baking) plot.moisture = 0;
-      else if (plot.moisture > 0) plot.moisture -= 1;
-    } else if (raining) {
-      plot.moisture = 2;
-    } else if (baking) {
-      plot.moisture = 0;
-    }
+export function useToolOnBed(world, index) {
+  if (world.phase !== 'play' || world.paused) return false;
+  switch (world.tool) {
+    case 'plant': return plant(world, index);
+    case 'water': return water(world, index);
+    case 'harvest': return harvest(world, index);
+    case 'shovel': return shovel(world, index);
+    case 'compost': return applyCompost(world, index);
+    default: return false;
   }
-  // Aphids land on planted beds overnight.
-  let pests = s.plots.filter((p) => p.pest).length;
-  for (const plot of s.plots) {
-    if (pests >= MAX_PESTS) break;
-    if (plot.crop && !plot.withered && !plot.pest && world.random.next() < PEST_CHANCE) {
-      plot.pest = true;
-      plot.pestDays = 0;
-      pests += 1;
-    }
+}
+
+// ---- the day cycle ----
+
+function growOneBed(world, bed, tonight) {
+  const crop = bed.crop;
+  if (!crop || crop.withered) return;
+  // Tonight's weather rewrites today's watering before growth is counted.
+  if (tonight === 'rain') {
+    crop.wateredToday = true;
+    crop.dryDays = 0;
+  } else if (tonight === 'heatwave') {
+    crop.wateredToday = false;
   }
-  // Weeds sprout in empty beds overnight.
-  const empties = s.plots.filter((p) => !p.crop && !p.weed && !p.withered);
-  let weeds = s.plots.filter((p) => p.weed).length;
-  for (const plot of empties) {
-    if (weeds >= MAX_WEEDS) break;
-    if (world.random.next() < WEED_CHANCE) {
-      plot.weed = true;
-      weeds += 1;
-    }
-  }
-  s.day += 1;
-  s.weather = s.forecast;
-  s.forecast = rollWeather(world.random);
-  s.demand = rollDemand(world.random);
-  let events = EVENT_DAY;
-  if (s.day > SEASON_DAYS) {
-    s.day = 1;
-    s.seasonIndex += 1;
-    s.seasonsDone += 1;
-    s.seasonEarned = 0;
-    s.goalReached = false;
-    events |= EVENT_SEASON;
-    if (s.seasonsDone >= GAME_SEASONS) {
-      markOver(world, OVER_SEASONS);
-      events |= EVENT_OVER;
-      return events;
-    }
-    s.message = `A new season begins: ${seasonOf(s).name}! ${CROP_BY_ID[seasonOf(s).star].name} pays double now.`;
+  if (bed.aphid) {
+    // Aphids block growth and chew yesterday's progress away.
+    crop.progress = Math.max(0, crop.progress - 1);
+  } else if (crop.wateredToday) {
+    crop.progress += bed.rich ? 2 : 1;
+    crop.dryDays = 0;
   } else {
-    s.message = raining
-      ? `Day ${s.day} — rain watered every bed for free!`
-      : baking
-        ? `Day ${s.day} — heatwave! The beds baked dry overnight.`
-        : `Day ${s.day} of ${seasonOf(s).name}. ${s.weather === WEATHER_CLOUDY ? 'Cloudy — crops still thirsty.' : 'Sunny day — keep the beds watered!'}`;
+    crop.dryDays += 1;
+    crop.missedWater = true;
+    if (crop.dryDays >= WITHER_DRY_DAYS) {
+      crop.withered = true;
+      crop.progress = 0;
+    }
   }
-  if (isBroke(s)) {
-    markOver(world, OVER_BROKE);
-    events |= EVENT_OVER;
+  if (!crop.withered && crop.progress >= cropById(crop.type).grow) {
+    crop.progress = cropById(crop.type).grow;
+    // Golden only for a plant watered every single day of its life,
+    // and never on rich soil — speed trades against quality.
+    if (!crop.missedWater && !bed.rich) crop.golden = true;
   }
-  return events;
+  crop.wateredToday = false;
 }
 
-/** Plot rectangle (in canvas pixels) for plot `i`, given the garden's layout. */
-export function plotRect(i, garden) {
-  const col = i % COLS;
-  const row = Math.floor(i / COLS);
-  const w = (garden.width - (COLS - 1) * garden.gap) / COLS;
-  const h = (garden.height - (ROWS - 1) * garden.gap) / ROWS;
-  return {
-    x: garden.x + col * (w + garden.gap),
-    y: garden.y + row * (h + garden.gap),
-    w,
-    h,
-  };
+function overnightPests(world) {
+  const rng = world.rng;
+  const cropBeds = world.beds
+    .map((bed, i) => ({ bed, i }))
+    .filter(({ bed }) => livingCrop(bed) && !bed.aphid);
+  for (const { bed } of rng.shuffle(cropBeds).slice(0, 2)) {
+    if (rng.chance(0.45)) bed.aphid = true;
+  }
+  const emptyBeds = world.beds
+    .map((bed, i) => ({ bed, i }))
+    .filter(({ bed }) => !bed.crop && !bed.weed);
+  for (const { bed } of rng.shuffle(emptyBeds).slice(0, 2)) {
+    if (rng.chance(0.35)) bed.weed = true;
+  }
+}
+
+export function endDay(world) {
+  if (world.phase !== 'play' || world.paused) return false;
+  const tonight = world.weather;
+  for (const bed of world.beds) growOneBed(world, bed, tonight);
+  overnightPests(world);
+  // Calendar moves on; a fresh demand and a fresh forecast arrive.
+  world.day += 1;
+  if (world.day > DAYS_PER_SEASON) {
+    world.day = 1;
+    world.season += 1;
+  }
+  world.demand = world.rng.pick(CROPS).id;
+  world.weather = weightedPick(world.rng, WEATHER_ODDS);
+  if (world.season > SEASON_COUNT) {
+    world.phase = 'over';
+    world.overReason = 'year';
+    setMessage(world, 'The year is over — what a harvest!');
+    return true;
+  }
+  const label = tonight === 'rain' ? 'Rain watered every bed tonight.'
+    : tonight === 'heatwave' ? 'Heatwave! Every bed baked dry overnight.'
+    : 'A calm sunny night.';
+  setMessage(world, `${label} Day ${world.day} of ${seasonName(world.season)}.`);
+  checkBankrupt(world);
+  return true;
+}
+
+export function checkBankrupt(world) {
+  if (world.phase !== 'play') return false;
+  const anyCrop = world.beds.some((bed) => livingCrop(bed));
+  if (world.coins <= 0 && seedTotal(world) === 0 && world.basket.length === 0 && !anyCrop) {
+    world.phase = 'over';
+    world.overReason = 'bankrupt';
+    setMessage(world, 'Broke — no coins, no seeds, no crops left.');
+    return true;
+  }
+  return false;
+}
+
+export function startGame(world) {
+  if (world.phase === 'title') {
+    world.phase = 'play';
+    setMessage(world, 'Pick a seed, plant it, and water it every day!');
+  }
 }
